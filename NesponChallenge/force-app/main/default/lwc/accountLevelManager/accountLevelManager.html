@@ -1,96 +1,281 @@
+<!--
+  @description  Lightning Web Component principal para la gestión de niveles de cuentas.
+                Muestra dos tablas (Level 1 / Level 2) con filtros, ordenación,
+                paginación, modal de confirmación y notificaciones toast.
+-->
 <template>
     <lightning-card title="Account Level Manager" icon-name="standard:account">
-        
-        <!-- Spinner -->
-        <div if:true={isLoading}>
-            <lightning-spinner alternative-text="Loading" size="medium"></lightning-spinner>
+
+        <!-- ═══════════════════════════════════════════════════════════
+             BARRA SUPERIOR: Filtro global de Owner + Botón de acción
+        ═══════════════════════════════════════════════════════════ -->
+        <div class="slds-p-horizontal_medium slds-p-bottom_medium">
+            <div class="slds-grid slds-gutters slds-wrap slds-grid_align-spread">
+
+                <!-- Filtro global de Owner (lookup de User) -->
+                <div class="slds-col slds-size_1-of-1 slds-medium-size_1-of-3">
+                    <lightning-record-picker
+                        label="Filtrar por Owner (global)"
+                        placeholder="Buscar usuario..."
+                        object-api-name="User"
+                        value={globalOwnerValue}
+                        onchange={handleOwnerChange}
+                    ></lightning-record-picker>
+                </div>
+
+                <!-- Acciones -->
+                <div class="slds-col slds-size_1-of-1 slds-medium-size_2-of-3 slds-align-bottom slds-p-top_small">
+                    <lightning-button
+                        variant="brand"
+                        label="Update Account Level"
+                        onclick={handleUpdateClick}
+                        disabled={isUpdateDisabled}
+                        class="slds-m-right_small"
+                    ></lightning-button>
+                    <lightning-button
+                        variant="neutral"
+                        label="Limpiar filtros"
+                        onclick={handleClearFilters}
+                        icon-name="utility:clear"
+                    ></lightning-button>
+                </div>
+            </div>
+
+            <!-- Contador de registros seleccionados -->
+            <template lwc:if={hasSelections}>
+                <p class="slds-m-top_x-small slds-text-color_weak">
+                    <lightning-icon icon-name="utility:check" size="xx-small" class="slds-m-right_xx-small"></lightning-icon>
+                    {selectedCount} cuenta(s) seleccionada(s)
+                </p>
+            </template>
         </div>
 
-        <div class="slds-var-p-around_medium">
-            <!-- Global Filters -->
-            <div class="slds-grid slds-gutters slds-var-m-bottom_medium">
-                <div class="slds-col slds-size_1-of-3">
-                    <lightning-input type="text" label="Search by Name" value={filterName} onchange={handleNameChange}></lightning-input>
-                </div>
-                <div class="slds-col slds-size_1-of-3">
-                    <lightning-input type="text" label="Search by Phone" value={filterPhone} onchange={handlePhoneChange}></lightning-input>
-                </div>
-                <div class="slds-col slds-size_1-of-3">
-                    <lightning-combobox label="Filter by Owner" value={filterOwner} options={ownerOptions} onchange={handleOwnerChange} placeholder="All Owners"></lightning-combobox>
-                </div>
+        <!-- ═══════════════════════════════════════════════════════════
+             SPINNER GLOBAL
+        ═══════════════════════════════════════════════════════════ -->
+        <template lwc:if={isLoading}>
+            <div class="spinner-container">
+                <lightning-spinner
+                    alternative-text="Cargando..."
+                    size="medium"
+                ></lightning-spinner>
             </div>
+        </template>
 
-            <!-- Action Button -->
-            <div class="slds-var-m-bottom_medium">
-                <lightning-button variant="brand" label="Update Account Level" title="Update Account Level" onclick={openModal} disabled={isUpdateDisabled}></lightning-button>
-            </div>
+        <!-- ═══════════════════════════════════════════════════════════
+             TABLA LEVEL 1
+        ═══════════════════════════════════════════════════════════ -->
+        <div class="slds-p-horizontal_medium slds-m-bottom_large">
+            <lightning-card title="Level 1 Accounts" icon-name="utility:number_input">
 
-            <!-- Level 1 Table -->
-            <h2 class="slds-text-heading_medium slds-var-m-bottom_small">Level 1 Accounts</h2>
-            <div style="height: 300px;">
-                <lightning-datatable
-                    key-field="Id"
-                    data={paginatedLevel1Accounts}
-                    columns={columns}
-                    default-sort-direction="asc"
-                    sorted-direction={sortDirectionLv1}
-                    sorted-by={sortedByLv1}
-                    onsort={handleSortLv1}
-                    onrowselection={handleRowSelectionLv1}
-                    selected-rows={selectedRowIdsLv1}>
-                </lightning-datatable>
-            </div>
-            <!-- Pagination Controls Level 1 -->
-            <div class="slds-grid slds-grid_align-spread slds-var-m-top_x-small slds-var-m-bottom_medium">
-                <lightning-button label="Previous" disabled={isFirstPageLv1} onclick={handlePreviousLv1}></lightning-button>
-                <span>Page {currentPgLv1} of {totalPgLv1}</span>
-                <lightning-button label="Next" disabled={isLastPageLv1} onclick={handleNextLv1}></lightning-button>
-            </div>
+                <!-- Filtros Level 1 -->
+                <div class="slds-grid slds-gutters slds-p-horizontal_medium slds-p-top_small">
+                    <div class="slds-col slds-size_1-of-2">
+                        <lightning-input
+                            type="text"
+                            label="Filtrar por Nombre"
+                            value={level1NameFilter}
+                            onchange={handleLevel1NameChange}
+                            placeholder="Buscar nombre..."
+                        ></lightning-input>
+                    </div>
+                    <div class="slds-col slds-size_1-of-2">
+                        <lightning-input
+                            type="text"
+                            label="Filtrar por Teléfono"
+                            value={level1PhoneFilter}
+                            onchange={handleLevel1PhoneChange}
+                            placeholder="Buscar teléfono..."
+                        ></lightning-input>
+                    </div>
+                </div>
 
-            <!-- Level 2 Table -->
-            <h2 class="slds-text-heading_medium slds-var-m-bottom_small">Level 2 Accounts</h2>
-            <div style="height: 300px;">
-                <lightning-datatable
-                    key-field="Id"
-                    data={paginatedLevel2Accounts}
-                    columns={columns}
-                    default-sort-direction="asc"
-                    sorted-direction={sortDirectionLv2}
-                    sorted-by={sortedByLv2}
-                    onsort={handleSortLv2}
-                    onrowselection={handleRowSelectionLv2}
-                    selected-rows={selectedRowIdsLv2}>
-                </lightning-datatable>
-            </div>
-            <!-- Pagination Controls Level 2 -->
-            <div class="slds-grid slds-grid_align-spread slds-var-m-top_x-small">
-                <lightning-button label="Previous" disabled={isFirstPageLv2} onclick={handlePreviousLv2}></lightning-button>
-                <span>Page {currentPgLv2} of {totalPgLv2}</span>
-                <lightning-button label="Next" disabled={isLastPageLv2} onclick={handleNextLv2}></lightning-button>
-            </div>
+                <!-- Datatable Level 1 -->
+                <div class="slds-p-horizontal_medium slds-p-top_small">
+                    <lightning-datatable
+                        key-field="id"
+                        data={level1Records}
+                        columns={columns}
+                        selected-rows={level1SelectedIds}
+                        onrowselection={handleLevel1Selection}
+                        onsort={handleLevel1Sort}
+                        sorted-by={level1SortedBy}
+                        sorted-direction={level1SortDirection}
+                        hide-checkbox-column={false}
+                        suppress-bottom-bar={true}
+                    ></lightning-datatable>
+
+                    <!-- Mensaje sin resultados -->
+                    <template lwc:if={level1NoRecords}>
+                        <div class="slds-align_absolute-center slds-p-around_medium no-records">
+                            <lightning-icon icon-name="utility:search" size="small" class="slds-m-right_small"></lightning-icon>
+                            No hay cuentas de Level 1 que coincidan con los filtros.
+                        </div>
+                    </template>
+                </div>
+
+                <!-- Paginación Level 1 -->
+                <div class="slds-grid slds-grid_align-center slds-p-around_small pagination-bar">
+                    <lightning-button
+                        label="Anterior"
+                        onclick={handleLevel1PrevPage}
+                        disabled={level1PrevDisabled}
+                        variant="neutral"
+                        icon-name="utility:chevronleft"
+                        icon-position="left"
+                    ></lightning-button>
+                    <span class="slds-m-horizontal_medium slds-align-middle pagination-info">
+                        Página {level1CurrentPage} de {level1TotalPages} &nbsp;|&nbsp; {level1TotalRecords} registro(s)
+                    </span>
+                    <lightning-button
+                        label="Siguiente"
+                        onclick={handleLevel1NextPage}
+                        disabled={level1NextDisabled}
+                        variant="neutral"
+                        icon-name="utility:chevronright"
+                        icon-position="right"
+                    ></lightning-button>
+                </div>
+            </lightning-card>
         </div>
+
+        <!-- ═══════════════════════════════════════════════════════════
+             TABLA LEVEL 2
+        ═══════════════════════════════════════════════════════════ -->
+        <div class="slds-p-horizontal_medium slds-m-bottom_medium">
+            <lightning-card title="Level 2 Accounts" icon-name="utility:number_input">
+
+                <!-- Filtros Level 2 -->
+                <div class="slds-grid slds-gutters slds-p-horizontal_medium slds-p-top_small">
+                    <div class="slds-col slds-size_1-of-2">
+                        <lightning-input
+                            type="text"
+                            label="Filtrar por Nombre"
+                            value={level2NameFilter}
+                            onchange={handleLevel2NameChange}
+                            placeholder="Buscar nombre..."
+                        ></lightning-input>
+                    </div>
+                    <div class="slds-col slds-size_1-of-2">
+                        <lightning-input
+                            type="text"
+                            label="Filtrar por Teléfono"
+                            value={level2PhoneFilter}
+                            onchange={handleLevel2PhoneChange}
+                            placeholder="Buscar teléfono..."
+                        ></lightning-input>
+                    </div>
+                </div>
+
+                <!-- Datatable Level 2 -->
+                <div class="slds-p-horizontal_medium slds-p-top_small">
+                    <lightning-datatable
+                        key-field="id"
+                        data={level2Records}
+                        columns={columns}
+                        selected-rows={level2SelectedIds}
+                        onrowselection={handleLevel2Selection}
+                        onsort={handleLevel2Sort}
+                        sorted-by={level2SortedBy}
+                        sorted-direction={level2SortDirection}
+                        hide-checkbox-column={false}
+                        suppress-bottom-bar={true}
+                    ></lightning-datatable>
+
+                    <!-- Mensaje sin resultados -->
+                    <template lwc:if={level2NoRecords}>
+                        <div class="slds-align_absolute-center slds-p-around_medium no-records">
+                            <lightning-icon icon-name="utility:search" size="small" class="slds-m-right_small"></lightning-icon>
+                            No hay cuentas de Level 2 que coincidan con los filtros.
+                        </div>
+                    </template>
+                </div>
+
+                <!-- Paginación Level 2 -->
+                <div class="slds-grid slds-grid_align-center slds-p-around_small pagination-bar">
+                    <lightning-button
+                        label="Anterior"
+                        onclick={handleLevel2PrevPage}
+                        disabled={level2PrevDisabled}
+                        variant="neutral"
+                        icon-name="utility:chevronleft"
+                        icon-position="left"
+                    ></lightning-button>
+                    <span class="slds-m-horizontal_medium slds-align-middle pagination-info">
+                        Página {level2CurrentPage} de {level2TotalPages} &nbsp;|&nbsp; {level2TotalRecords} registro(s)
+                    </span>
+                    <lightning-button
+                        label="Siguiente"
+                        onclick={handleLevel2NextPage}
+                        disabled={level2NextDisabled}
+                        variant="neutral"
+                        icon-name="utility:chevronright"
+                        icon-position="right"
+                    ></lightning-button>
+                </div>
+            </lightning-card>
+        </div>
+
     </lightning-card>
 
-    <!-- Validation / Confirmation Modal (SLDS) -->
-    <template if:true={isModalOpen}>
-        <section role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="modal-heading-01" class="slds-modal slds-fade-in-open">
+    <!-- ═══════════════════════════════════════════════════════════
+         MODAL DE CONFIRMACIÓN
+    ═══════════════════════════════════════════════════════════ -->
+    <template lwc:if={showModal}>
+        <div role="dialog" aria-modal="true" aria-labelledby="modal-heading" class="slds-modal slds-fade-in-open">
             <div class="slds-modal__container">
+
+                <!-- Header -->
                 <header class="slds-modal__header">
-                    <button class="slds-button slds-button_icon slds-modal__close slds-button_icon-inverse" title="Close" onclick={closeModal}>
-                        <lightning-icon icon-name="utility:close" alternative-text="close" variant="inverse" size="small"></lightning-icon>
-                        <span class="slds-assistive-text">Close</span>
-                    </button>
-                    <h2 id="modal-heading-01" class="slds-modal__title slds-hyphenate">Confirm Update</h2>
+                    <lightning-button-icon
+                        class="slds-modal__close"
+                        icon-name="utility:close"
+                        variant="bare-inverse"
+                        size="large"
+                        alternative-text="Cerrar"
+                        onclick={handleModalCancel}
+                    ></lightning-button-icon>
+                    <h2 id="modal-heading" class="slds-modal__title slds-hyphenate">
+                        Confirmar actualización de nivel
+                    </h2>
                 </header>
-                <div class="slds-modal__content slds-var-p-around_medium" id="modal-content-id-1">
-                    <p>Are you sure you want to update the level for the {totalSelectedRowsCount} selected account(s)?</p>
+
+                <!-- Body -->
+                <div class="slds-modal__content slds-p-around_medium">
+                    <p class="slds-m-bottom_small">
+                        Se van a actualizar <strong>{selectedCount}</strong> cuenta(s).
+                        Los niveles cambiarán de la siguiente forma:
+                    </p>
+                    <ul class="slds-list_dotted slds-m-bottom_small">
+                        <template for:each={selectedAccountSummary} for:item="item">
+                            <li key={item.id} class="slds-m-bottom_xx-small">{item.label}</li>
+                        </template>
+                    </ul>
+                    <div class="slds-notify slds-notify_alert slds-alert_warning slds-m-top_small" role="alert">
+                        <lightning-icon icon-name="utility:warning" size="x-small" class="slds-m-right_x-small"></lightning-icon>
+                        Las cuentas con oportunidades "Closed Won" o de tipo "Customer - Direct" (Level 2)
+                        no podrán actualizarse y recibirán un error de validación.
+                    </div>
                 </div>
+
+                <!-- Footer -->
                 <footer class="slds-modal__footer">
-                    <button class="slds-button slds-button_neutral" onclick={closeModal}>Cancel</button>
-                    <button class="slds-button slds-button_brand" onclick={handleConfirmUpdate}>Confirm</button>
+                    <lightning-button
+                        variant="neutral"
+                        label="Cancelar"
+                        onclick={handleModalCancel}
+                        disabled={isLoading}
+                    ></lightning-button>
+                    <lightning-button
+                        variant="brand"
+                        label="Confirmar y actualizar"
+                        onclick={handleConfirmUpdate}
+                        disabled={isLoading}
+                        class="slds-m-left_x-small"
+                    ></lightning-button>
                 </footer>
             </div>
-        </section>
-        <div class="slds-backdrop slds-backdrop_open" role="presentation"></div>
+        </div>
+        <div class="slds-backdrop slds-backdrop_open"></div>
     </template>
 </template>

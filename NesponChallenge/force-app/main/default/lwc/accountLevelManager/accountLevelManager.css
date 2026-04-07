@@ -1,0 +1,40 @@
+/* ── Spinner overlay ─────────────────────────────────────────────────────── */
+.spinner-container {
+    position: relative;
+    min-height: 80px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1rem 0;
+}
+
+/* ── Pagination bar ──────────────────────────────────────────────────────── */
+.pagination-bar {
+    border-top: 1px solid #e0e0e0;
+    background-color: #f3f3f3;
+    border-radius: 0 0 4px 4px;
+    padding: 0.5rem 1rem !important;
+}
+
+.pagination-info {
+    font-size: 0.8125rem;
+    color: #3e3e3c;
+    font-weight: 500;
+    line-height: 2rem;
+}
+
+/* ── No records placeholder ──────────────────────────────────────────────── */
+.no-records {
+    color: #706e6b;
+    font-size: 0.875rem;
+    padding: 1.5rem !important;
+    background: #fafafa;
+    border: 1px dashed #dddbda;
+    border-radius: 4px;
+    margin: 0.5rem 0;
+}
+
+/* ── Table card spacing ──────────────────────────────────────────────────── */
+lightning-card {
+    display: block;
+}

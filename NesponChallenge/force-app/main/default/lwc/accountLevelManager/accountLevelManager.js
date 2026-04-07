@@ -1,252 +1,429 @@
-import { LightningElement, track, wire } from 'lwc';
-import getAccounts from '@salesforce/apex/AccountLevelController.getAccounts';
-import updateAccountLevels from '@salesforce/apex/AccountLevelController.updateAccountLevels';
-import { refreshApex } from '@salesforce/apex';
-import { ShowToastEvent } from 'lightning/platformShowToastEvent';
+/**
+ * @description JavaScript controller para el LWC AccountLevelManager.
+ *              Gestiona estado de dos tablas paginadas, filtros, ordenación,
+ *              selección de registros, modal de confirmación y llamadas Apex.
+ */
+import { LightningElement, track } from 'lwc';
+import { ShowToastEvent }           from 'lightning/platformShowToastEvent';
+import getAccounts                  from '@salesforce/apex/AccountLevelController.getAccounts';
+import updateAccountLevels          from '@salesforce/apex/AccountLevelController.updateAccountLevels';
 
-const PAGE_SIZE = 5;
-
+// ─── Column definition ────────────────────────────────────────────────────────
+// fieldName 'lastModifiedByName' → se mapea a 'LastModifiedDate' en el servidor
 const COLUMNS = [
-    { label: 'Account Name', fieldName: 'Name', type: 'text', sortable: true },
-    { label: 'Phone Number', fieldName: 'Phone', type: 'phone', sortable: false },
-    { label: 'Last Modified By', fieldName: 'LastModifiedByName', type: 'text', sortable: false },
-    { label: 'Last Modified Date', fieldName: 'LastModifiedDate', type: 'date', sortable: true }
+    {
+        label:     'Account Name',
+        fieldName: 'name',
+        type:      'text',
+        sortable:  true,
+    },
+    {
+        label:     'Phone Number',
+        fieldName: 'phone',
+        type:      'phone',
+        sortable:  false,
+    },
+    {
+        label:     'Last Modified By',
+        fieldName: 'lastModifiedByName',
+        type:      'text',
+        sortable:  true,
+    },
 ];
 
+/** Mapa de fieldName del datatable → nombre de campo SOQL para ordenación. */
+const SORT_FIELD_MAP = {
+    name:               'Name',
+    lastModifiedByName: 'LastModifiedDate',
+};
+
+const PAGE_SIZE       = 10;
+const DEBOUNCE_DELAY  = 400; // ms
+
 export default class AccountLevelManager extends LightningElement {
+
+    // ── Columns ───────────────────────────────────────────────────────────────
     columns = COLUMNS;
-    isLoading = true;
-    
-    // Wire Result
-    wiredAccountsResult;
-    
-    // Raw Data
-    allAccounts = [];
-    
-    // Options
-    ownerOptions = [];
-    
-    // Filters
-    filterName = '';
-    filterPhone = '';
-    filterOwner = '';
 
-    // Level 1 variables
-    @track paginatedLevel1Accounts = [];
-    filteredLevel1 = [];
-    selectedRowIdsLv1 = [];
-    currentPgLv1 = 1;
-    totalPgLv1 = 1;
-    sortDirectionLv1 = 'asc';
-    sortedByLv1 = 'Name';
+    // ── Loading state ─────────────────────────────────────────────────────────
+    _loadingCount = 0;
 
-    // Level 2 variables
-    @track paginatedLevel2Accounts = [];
-    filteredLevel2 = [];
-    selectedRowIdsLv2 = [];
-    currentPgLv2 = 1;
-    totalPgLv2 = 1;
-    sortDirectionLv2 = 'asc';
-    sortedByLv2 = 'Name';
+    get isLoading() {
+        return this._loadingCount > 0;
+    }
 
-    // Modal
-    isModalOpen = false;
+    _startLoading() { this._loadingCount++; }
+    _stopLoading()  { this._loadingCount = Math.max(0, this._loadingCount - 1); }
 
-    @wire(getAccounts)
-    wiredAccounts(result) {
-        this.wiredAccountsResult = result;
-        if (result.data) {
-            // Flatten the relationship values for datatable
-            let distinctOwners = new Map();
-            this.allAccounts = result.data.map(record => {
-                let ownerName = record.Owner ? record.Owner.Name : '';
-                distinctOwners.set(record.OwnerId, ownerName);
-                return {
-                    ...record,
-                    LastModifiedByName: record.LastModifiedBy ? record.LastModifiedBy.Name : '',
-                    OwnerName: ownerName
-                };
-            });
-            
-            // Build options for owner combobox
-            this.ownerOptions = Array.from(distinctOwners, ([value, label]) => ({ label, value }));
-            this.ownerOptions.unshift({ label: 'All Owners', value: '' });
+    // ── Modal ─────────────────────────────────────────────────────────────────
+    showModal = false;
 
-            this.processData();
-            this.isLoading = false;
-        } else if (result.error) {
-            this.showToast('Error', 'Failed to load accounts', 'error');
-            this.isLoading = false;
+    // ── Global Owner filter ───────────────────────────────────────────────────
+    globalOwnerValue = null;
+    globalOwnerId    = null;
+
+    // ══════════════════════════════════════════════════════════════════════════
+    // LEVEL 1 STATE
+    // ══════════════════════════════════════════════════════════════════════════
+    @track level1Records       = [];
+    level1TotalRecords         = 0;
+    level1CurrentPage          = 1;
+    level1SortField            = 'Name';          // Campo Apex
+    level1SortedBy             = 'name';           // fieldName datatable
+    level1SortDirection        = 'asc';
+    level1NameFilter           = '';
+    level1PhoneFilter          = '';
+    level1SelectedIds          = [];
+    level1SelectedRecords      = [];
+
+    // ══════════════════════════════════════════════════════════════════════════
+    // LEVEL 2 STATE
+    // ══════════════════════════════════════════════════════════════════════════
+    @track level2Records       = [];
+    level2TotalRecords         = 0;
+    level2CurrentPage          = 1;
+    level2SortField            = 'Name';
+    level2SortedBy             = 'name';
+    level2SortDirection        = 'asc';
+    level2NameFilter           = '';
+    level2PhoneFilter          = '';
+    level2SelectedIds          = [];
+    level2SelectedRecords      = [];
+
+    // ── Debounce timers ───────────────────────────────────────────────────────
+    _debounceTimers = {};
+
+    // ══════════════════════════════════════════════════════════════════════════
+    // LIFECYCLE
+    // ══════════════════════════════════════════════════════════════════════════
+
+    connectedCallback() {
+        this._loadBothLevels();
+    }
+
+    // ══════════════════════════════════════════════════════════════════════════
+    // COMPUTED GETTERS — Level 1
+    // ══════════════════════════════════════════════════════════════════════════
+
+    get level1TotalPages() {
+        return Math.max(1, Math.ceil(this.level1TotalRecords / PAGE_SIZE));
+    }
+    get level1PrevDisabled() {
+        return this.level1CurrentPage <= 1 || this.isLoading;
+    }
+    get level1NextDisabled() {
+        return this.level1CurrentPage >= this.level1TotalPages || this.isLoading;
+    }
+    get level1NoRecords() {
+        return !this.isLoading && this.level1Records.length === 0;
+    }
+
+    // ══════════════════════════════════════════════════════════════════════════
+    // COMPUTED GETTERS — Level 2
+    // ══════════════════════════════════════════════════════════════════════════
+
+    get level2TotalPages() {
+        return Math.max(1, Math.ceil(this.level2TotalRecords / PAGE_SIZE));
+    }
+    get level2PrevDisabled() {
+        return this.level2CurrentPage <= 1 || this.isLoading;
+    }
+    get level2NextDisabled() {
+        return this.level2CurrentPage >= this.level2TotalPages || this.isLoading;
+    }
+    get level2NoRecords() {
+        return !this.isLoading && this.level2Records.length === 0;
+    }
+
+    // ══════════════════════════════════════════════════════════════════════════
+    // COMPUTED GETTERS — Selección y Botón
+    // ══════════════════════════════════════════════════════════════════════════
+
+    get selectedCount() {
+        return this.level1SelectedIds.length + this.level2SelectedIds.length;
+    }
+    get hasSelections() {
+        return this.selectedCount > 0;
+    }
+    get isUpdateDisabled() {
+        return this.selectedCount === 0 || this.isLoading;
+    }
+
+    /**
+     * Lista de resumen para el modal: muestra nombre y el cambio de nivel.
+     */
+    get selectedAccountSummary() {
+        const items = [];
+        this.level1SelectedRecords.forEach(r =>
+            items.push({ id: r.id, label: `${r.name} → Level 1 ➜ Level 2` })
+        );
+        this.level2SelectedRecords.forEach(r =>
+            items.push({ id: r.id, label: `${r.name} → Level 2 ➜ Level 1` })
+        );
+        return items;
+    }
+
+    // ══════════════════════════════════════════════════════════════════════════
+    // DATA LOADING
+    // ══════════════════════════════════════════════════════════════════════════
+
+    _loadBothLevels() {
+        this._loadLevel1();
+        this._loadLevel2();
+    }
+
+    _loadLevel1() {
+        this._startLoading();
+        getAccounts({
+            level:         'Level 1',
+            nameFilter:    this.level1NameFilter,
+            phoneFilter:   this.level1PhoneFilter,
+            ownerId:       this.globalOwnerId,
+            sortBy:        this.level1SortField,
+            sortDirection: this.level1SortDirection.toUpperCase(),
+            pageSize:      PAGE_SIZE,
+            pageNumber:    this.level1CurrentPage,
+        })
+        .then(result => {
+            this.level1Records      = result.accounts;
+            this.level1TotalRecords = result.totalRecords;
+        })
+        .catch(error => {
+            this._showToast('Error', 'Error cargando Level 1: ' + this._extractError(error), 'error');
+        })
+        .finally(() => {
+            this._stopLoading();
+        });
+    }
+
+    _loadLevel2() {
+        this._startLoading();
+        getAccounts({
+            level:         'Level 2',
+            nameFilter:    this.level2NameFilter,
+            phoneFilter:   this.level2PhoneFilter,
+            ownerId:       this.globalOwnerId,
+            sortBy:        this.level2SortField,
+            sortDirection: this.level2SortDirection.toUpperCase(),
+            pageSize:      PAGE_SIZE,
+            pageNumber:    this.level2CurrentPage,
+        })
+        .then(result => {
+            this.level2Records      = result.accounts;
+            this.level2TotalRecords = result.totalRecords;
+        })
+        .catch(error => {
+            this._showToast('Error', 'Error cargando Level 2: ' + this._extractError(error), 'error');
+        })
+        .finally(() => {
+            this._stopLoading();
+        });
+    }
+
+    // ══════════════════════════════════════════════════════════════════════════
+    // FILTER HANDLERS
+    // ══════════════════════════════════════════════════════════════════════════
+
+    handleOwnerChange(event) {
+        this.globalOwnerValue = event.detail.recordId || null;
+        this.globalOwnerId    = event.detail.recordId || null;
+        this._resetPages();
+        this._loadBothLevels();
+    }
+
+    handleLevel1NameChange(event) {
+        this.level1NameFilter   = event.target.value;
+        this.level1CurrentPage  = 1;
+        this._debounce('l1name', () => this._loadLevel1(), DEBOUNCE_DELAY);
+    }
+
+    handleLevel1PhoneChange(event) {
+        this.level1PhoneFilter  = event.target.value;
+        this.level1CurrentPage  = 1;
+        this._debounce('l1phone', () => this._loadLevel1(), DEBOUNCE_DELAY);
+    }
+
+    handleLevel2NameChange(event) {
+        this.level2NameFilter   = event.target.value;
+        this.level2CurrentPage  = 1;
+        this._debounce('l2name', () => this._loadLevel2(), DEBOUNCE_DELAY);
+    }
+
+    handleLevel2PhoneChange(event) {
+        this.level2PhoneFilter  = event.target.value;
+        this.level2CurrentPage  = 1;
+        this._debounce('l2phone', () => this._loadLevel2(), DEBOUNCE_DELAY);
+    }
+
+    handleClearFilters() {
+        this.level1NameFilter  = '';
+        this.level1PhoneFilter = '';
+        this.level2NameFilter  = '';
+        this.level2PhoneFilter = '';
+        this.globalOwnerId     = null;
+        this.globalOwnerValue  = null;
+        this._resetPages();
+        this._loadBothLevels();
+    }
+
+    // ══════════════════════════════════════════════════════════════════════════
+    // SORT HANDLERS
+    // ══════════════════════════════════════════════════════════════════════════
+
+    handleLevel1Sort(event) {
+        const { fieldName, sortDirection } = event.detail;
+        this.level1SortedBy      = fieldName;
+        this.level1SortField     = SORT_FIELD_MAP[fieldName] || 'Name';
+        this.level1SortDirection = sortDirection;
+        this.level1CurrentPage   = 1;
+        this._loadLevel1();
+    }
+
+    handleLevel2Sort(event) {
+        const { fieldName, sortDirection } = event.detail;
+        this.level2SortedBy      = fieldName;
+        this.level2SortField     = SORT_FIELD_MAP[fieldName] || 'Name';
+        this.level2SortDirection = sortDirection;
+        this.level2CurrentPage   = 1;
+        this._loadLevel2();
+    }
+
+    // ══════════════════════════════════════════════════════════════════════════
+    // PAGINATION HANDLERS
+    // ══════════════════════════════════════════════════════════════════════════
+
+    handleLevel1PrevPage() {
+        if (this.level1CurrentPage > 1) {
+            this.level1CurrentPage--;
+            this._loadLevel1();
+        }
+    }
+    handleLevel1NextPage() {
+        if (this.level1CurrentPage < this.level1TotalPages) {
+            this.level1CurrentPage++;
+            this._loadLevel1();
         }
     }
 
-    processData() {
-        // Filter globally
-        let level1 = [];
-        let level2 = [];
-
-        this.allAccounts.forEach(acc => {
-            let passName = this.filterName ? acc.Name.toLowerCase().includes(this.filterName.toLowerCase()) : true;
-            let passPhone = this.filterPhone && acc.Phone ? acc.Phone.toLowerCase().includes(this.filterPhone.toLowerCase()) : (!this.filterPhone ? true : false);
-            let passOwner = this.filterOwner ? acc.OwnerId === this.filterOwner : true;
-
-            if (passName && passPhone && passOwner) {
-                if (acc.Level__c === 'Level 1') {
-                    level1.push(acc);
-                } else if (acc.Level__c === 'Level 2') {
-                    level2.push(acc);
-                }
-            }
-        });
-
-        // Apply sorts
-        this.filteredLevel1 = this.sortData(level1, this.sortedByLv1, this.sortDirectionLv1);
-        this.filteredLevel2 = this.sortData(level2, this.sortedByLv2, this.sortDirectionLv2);
-
-        // Calculate pages
-        this.totalPgLv1 = Math.ceil(this.filteredLevel1.length / PAGE_SIZE) || 1;
-        this.totalPgLv2 = Math.ceil(this.filteredLevel2.length / PAGE_SIZE) || 1;
-        
-        // Reset to page 1 if current page is out of bounds
-        if(this.currentPgLv1 > this.totalPgLv1) this.currentPgLv1 = this.totalPgLv1;
-        if(this.currentPgLv2 > this.totalPgLv2) this.currentPgLv2 = this.totalPgLv2;
-
-        this.updatePagination();
+    handleLevel2PrevPage() {
+        if (this.level2CurrentPage > 1) {
+            this.level2CurrentPage--;
+            this._loadLevel2();
+        }
+    }
+    handleLevel2NextPage() {
+        if (this.level2CurrentPage < this.level2TotalPages) {
+            this.level2CurrentPage++;
+            this._loadLevel2();
+        }
     }
 
-    updatePagination() {
-        let start1 = (this.currentPgLv1 - 1) * PAGE_SIZE;
-        this.paginatedLevel1Accounts = this.filteredLevel1.slice(start1, start1 + PAGE_SIZE);
+    // ══════════════════════════════════════════════════════════════════════════
+    // SELECTION HANDLERS
+    // ══════════════════════════════════════════════════════════════════════════
 
-        let start2 = (this.currentPgLv2 - 1) * PAGE_SIZE;
-        this.paginatedLevel2Accounts = this.filteredLevel2.slice(start2, start2 + PAGE_SIZE);
-    }
-
-    sortData(data, fieldname, direction) {
-        let parseData = [...data];
-        let isReverse = direction === 'asc' ? 1 : -1;
-        parseData.sort((x, y) => {
-            x = x[fieldname] ? x[fieldname] : '';
-            y = y[fieldname] ? y[fieldname] : '';
-            return isReverse * ((x > y) - (y > x));
-        });
-        return parseData;
+    handleLevel1Selection(event) {
+        this.level1SelectedRecords = event.detail.selectedRows;
+        this.level1SelectedIds     = this.level1SelectedRecords.map(r => r.id);
     }
 
-    // Filter Handlers
-    handleNameChange(event) {
-        this.filterName = event.target.value;
-        this.processData();
-    }
-    handlePhoneChange(event) {
-        this.filterPhone = event.target.value;
-        this.processData();
-    }
-    handleOwnerChange(event) {
-        this.filterOwner = event.detail.value;
-        this.processData();
+    handleLevel2Selection(event) {
+        this.level2SelectedRecords = event.detail.selectedRows;
+        this.level2SelectedIds     = this.level2SelectedRecords.map(r => r.id);
     }
 
-    // Sort Handlers
-    handleSortLv1(event) {
-        this.sortedByLv1 = event.detail.fieldName;
-        this.sortDirectionLv1 = event.detail.sortDirection;
-        this.processData();
-    }
-    handleSortLv2(event) {
-        this.sortedByLv2 = event.detail.fieldName;
-        this.sortDirectionLv2 = event.detail.sortDirection;
-        this.processData();
-    }
+    // ══════════════════════════════════════════════════════════════════════════
+    // UPDATE — MODAL + CONFIRM
+    // ══════════════════════════════════════════════════════════════════════════
 
-    // Pagination Handlers
-    get isFirstPageLv1() { return this.currentPgLv1 === 1; }
-    get isLastPageLv1() { return this.currentPgLv1 >= this.totalPgLv1; }
-    handlePreviousLv1() { if(this.currentPgLv1 > 1) { this.currentPgLv1--; this.updatePagination(); } }
-    handleNextLv1() { if(this.currentPgLv1 < this.totalPgLv1) { this.currentPgLv1++; this.updatePagination(); } }
-
-    get isFirstPageLv2() { return this.currentPgLv2 === 1; }
-    get isLastPageLv2() { return this.currentPgLv2 >= this.totalPgLv2; }
-    handlePreviousLv2() { if(this.currentPgLv2 > 1) { this.currentPgLv2--; this.updatePagination(); } }
-    handleNextLv2() { if(this.currentPgLv2 < this.totalPgLv2) { this.currentPgLv2++; this.updatePagination(); } }
-
-    // Row selection
-    handleRowSelectionLv1(event) {
-        let selectedRows = event.detail.selectedRows;
-        this.selectedRowIdsLv1 = selectedRows.map(row => row.Id);
-    }
-    handleRowSelectionLv2(event) {
-        let selectedRows = event.detail.selectedRows;
-        this.selectedRowIdsLv2 = selectedRows.map(row => row.Id);
+    handleUpdateClick() {
+        if (this.selectedCount === 0) {
+            this._showToast('Aviso', 'Selecciona al menos una cuenta para actualizar.', 'warning');
+            return;
+        }
+        this.showModal = true;
     }
 
-    get isUpdateDisabled() {
-        return this.selectedRowIdsLv1.length === 0 && this.selectedRowIdsLv2.length === 0;
-    }
-
-    get totalSelectedRowsCount() {
-        return this.selectedRowIdsLv1.length + this.selectedRowIdsLv2.length;
-    }
-
-    // Update Actions
-    openModal() {
-        this.isModalOpen = true;
-    }
-
-    closeModal() {
-        this.isModalOpen = false;
+    handleModalCancel() {
+        this.showModal = false;
     }
 
     handleConfirmUpdate() {
-        this.isModalOpen = false;
-        this.isLoading = true;
-        
-        const allSelectedIds = [...this.selectedRowIdsLv1, ...this.selectedRowIdsLv2];
+        this.showModal = false;
+        this._startLoading();
 
-        updateAccountLevels({ accountIds: allSelectedIds })
-            .then((result) => {
-                // Handle Success
-                if (result.successCount > 0) {
-                    this.showToast('Success', `${result.successCount} account(s) were successfully updated.`, 'success');
-                }
-                
-                // Handle Errors
-                if (result.errorMessages && result.errorMessages.length > 0) {
-                    result.errorMessages.forEach(msg => {
-                        this.showToast('Update Failed', msg, 'error');
-                    });
+        const allIds = [
+            ...this.level1SelectedIds,
+            ...this.level2SelectedIds,
+        ];
+
+        updateAccountLevels({ accountIds: allIds })
+            .then(result => {
+                // Limpiar selecciones
+                this._clearSelections();
+
+                // Toast según resultado
+                if (result.successCount > 0 && result.errorCount === 0) {
+                    this._showToast(
+                        'Éxito',
+                        `${result.successCount} cuenta(s) actualizadas correctamente.`,
+                        'success'
+                    );
+                } else if (result.successCount > 0 && result.errorCount > 0) {
+                    this._showToast(
+                        'Éxito parcial',
+                        `${result.successCount} actualizadas. ${result.errorCount} con errores:\n`
+                        + result.errorMessages.join('\n'),
+                        'warning'
+                    );
+                } else {
+                    this._showToast(
+                        'Error',
+                        `No se pudo actualizar ninguna cuenta:\n${result.errorMessages.join('\n')}`,
+                        'error'
+                    );
                 }
 
-                // Clear selection
-                this.selectedRowIdsLv1 = [];
-                this.selectedRowIdsLv2 = [];
-                // Clear selected rows visually from datatable
-                const tables = this.template.querySelectorAll('lightning-datatable');
-                if(tables) {
-                    tables.forEach(table => {
-                        table.selectedRows = [];
-                    });
-                }
-                
-                // Refresh data
-                return refreshApex(this.wiredAccountsResult);
+                // Recargar ambas tablas
+                this._loadBothLevels();
             })
             .catch(error => {
-                this.showToast('Error', error.body ? error.body.message : error.message, 'error');
+                this._showToast('Error', 'Fallo inesperado: ' + this._extractError(error), 'error');
             })
             .finally(() => {
-                this.isLoading = false;
+                this._stopLoading();
             });
     }
 
-    showToast(title, message, variant) {
-        this.dispatchEvent(
-            new ShowToastEvent({
-                title,
-                message,
-                variant,
-                mode: variant === 'error' ? 'sticky' : 'dismissable'
-            })
-        );
+    // ══════════════════════════════════════════════════════════════════════════
+    // PRIVATE UTILITIES
+    // ══════════════════════════════════════════════════════════════════════════
+
+    _showToast(title, message, variant) {
+        this.dispatchEvent(new ShowToastEvent({ title, message, variant, mode: 'dismissable' }));
+    }
+
+    _extractError(error) {
+        if (error?.body?.message)  return error.body.message;
+        if (error?.message)        return error.message;
+        return JSON.stringify(error);
+    }
+
+    _debounce(key, fn, delay) {
+        clearTimeout(this._debounceTimers[key]);
+        // eslint-disable-next-line @lwc/lwc/no-async-operation
+        this._debounceTimers[key] = setTimeout(fn, delay);
+    }
+
+    _resetPages() {
+        this.level1CurrentPage = 1;
+        this.level2CurrentPage = 1;
+    }
+
+    _clearSelections() {
+        this.level1SelectedIds     = [];
+        this.level2SelectedIds     = [];
+        this.level1SelectedRecords = [];
+        this.level2SelectedRecords = [];
     }
 }
